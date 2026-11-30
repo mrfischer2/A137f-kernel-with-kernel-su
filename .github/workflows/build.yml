@@ -40,11 +40,12 @@ jobs:
           tar -xzf Kernel.tar.gz -C extract
           tar -xzf A137FXXSCEZB1_kernel.tar.gz -C extract
 
-          # Locate the folder that contains the top-level Makefile and the defconfig
+          # Find the defconfig, then go up 3 levels (configs -> arm64 -> arch -> source root)
           CFG=$(find extract -path "*arch/arm64/configs/$DEFCONFIG" | head -1)
-          test -n "$CFG" || { echo "$DEFCONFIG not found"; find extract -maxdepth 3 | head -50; exit 1; }
-          SRC=$(realpath "$(dirname "$CFG")/../../../..")
-          test -f "$SRC/Makefile" || { echo "Source root not found at $SRC"; exit 1; }
+          test -n "$CFG" || { echo "$DEFCONFIG not found"; find extract -maxdepth 4 | head -50; exit 1; }
+          SRC=$(realpath "$(dirname "$CFG")/../../..")
+          test -f "$SRC/Makefile" || { echo "Makefile not found in $SRC"; ls -la "$SRC"; exit 1; }
+          rm -rf kernel
           mv "$SRC" kernel
           test -f "kernel/arch/arm64/configs/$DEFCONFIG" || exit 1
 
@@ -109,7 +110,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: A137F-KSU-Governors.zip
+          name: A137F-KSU-Governors
           path: |
             A137F-KSU-Governors.zip
             kernel/build.log
+```
