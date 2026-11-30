@@ -11,8 +11,8 @@ jobs:
     env:
       ARCH: arm64
       DEFCONFIG: a13ve_defconfig
-      RELEASE_TAG: "1.0"
       KSU_TAG: "v0.9.5"
+      SRC_BASE: "https://github.com/mrfischer2/A137f-kernel-with-kernel-su/releases/download/1.0"
 
     steps:
       - name: Checkout this repo
@@ -31,13 +31,22 @@ jobs:
           git -C toolchain sparse-checkout set clang-r383902
           echo "TC=$GITHUB_WORKSPACE/toolchain/clang-r383902/bin" >> "$GITHUB_ENV"
 
-      - name: Download kernel source
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download and extract kernel source
         run: |
-          gh release download "$RELEASE_TAG" -p "kernel.tar.gz" -R "${{ github.repository }}"
-          mkdir -p kernel
-          tar -xzf kernel.tar.gz -C kernel --strip-components=1 || tar -xzf kernel.tar.gz -C kernel
+          curl -fL --retry 3 -o Kernel.tar.gz "$SRC_BASE/Kernel.tar.gz"
+          curl -fL --retry 3 -o A137FXXSCEZB1_kernel.tar.gz "$SRC_BASE/A137FXXSCEZB1_kernel.tar.gz"
+
+          mkdir -p extract
+          tar -xzf Kernel.tar.gz -C extract
+          tar -xzf A137FXXSCEZB1_kernel.tar.gz -C extract
+
+          # Locate the folder that contains the top-level Makefile and the defconfig
+          CFG=$(find extract -path "*arch/arm64/configs/$DEFCONFIG" | head -1)
+          test -n "$CFG" || { echo "$DEFCONFIG not found"; find extract -maxdepth 3 | head -50; exit 1; }
+          SRC=$(realpath "$(dirname "$CFG")/../../../..")
+          test -f "$SRC/Makefile" || { echo "Source root not found at $SRC"; exit 1; }
+          mv "$SRC" kernel
+          test -f "kernel/arch/arm64/configs/$DEFCONFIG" || exit 1
 
       - name: Add KernelSU
         working-directory: kernel
@@ -100,7 +109,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: A137F-KSU-Governors
+          name: A137F-KSU-Governors.zip
           path: |
             A137F-KSU-Governors.zip
             kernel/build.log
