@@ -6,6 +6,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 180
     permissions:
       contents: write
     env:
@@ -22,45 +23,61 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y git make bc bison flex libssl-dev libelf-dev \
-            lz4 zip unzip python3 python-is-python3 wget
+            lz4 zip unzip python3 python-is-python3 wget curl ccache
 
-      - name: Download clang-r383902 (source readme toolchain)
+      - name: Download clang-r383902 toolchain
+        shell: bash
         run: |
+          set -euo pipefail
+          # If this branch doesn't contain clang-r383902, change -b to the Android branch that does.
           git clone --depth 1 --filter=blob:none --sparse -b android-12.0.0_r1 \
             https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 toolchain
           git -C toolchain sparse-checkout set clang-r383902
-          echo "TC=$GITHUB_WORKSPACE/toolchain/clang-r383902/bin" >> "$GITHUB_ENV"
+          TC="$GITHUB_WORKSPACE/toolchain/clang-r383902/bin"
+          test -x "$TC/clang" || { echo "clang not found in $TC"; ls "$TC" | head -50; exit 1; }
+          echo "TC=$TC" >> "$GITHUB_ENV"
+          echo "$TC" >> "$GITHUB_PATH"
+          "$TC/clang" --version
 
       - name: Download and extract kernel source
+        shell: bash
         run: |
+          set -euo pipefail
           curl -fL --retry 3 -o Kernel.tar.gz "$SRC_BASE/Kernel.tar.gz"
           curl -fL --retry 3 -o A137FXXSCEZB1_kernel.tar.gz "$SRC_BASE/A137FXXSCEZB1_kernel.tar.gz"
 
+          rm -rf extract kernel
           mkdir -p extract
           tar -xzf Kernel.tar.gz -C extract
           tar -xzf A137FXXSCEZB1_kernel.tar.gz -C extract
 
-          # Find the defconfig, then go up 3 levels (configs -> arm64 -> arch -> source root)
+          # Find the defconfig, then go up to the source root (configs -> arm64 -> arch -> root)
           CFG=$(find extract -path "*arch/arm64/configs/$DEFCONFIG" | head -1)
           test -n "$CFG" || { echo "$DEFCONFIG not found"; find extract -maxdepth 4 | head -50; exit 1; }
           SRC=$(realpath "$(dirname "$CFG")/../../..")
           test -f "$SRC/Makefile" || { echo "Makefile not found in $SRC"; ls -la "$SRC"; exit 1; }
-          rm -rf kernel
           mv "$SRC" kernel
-          test -f "kernel/arch/arm64/configs/$DEFCONFIG" || exit 1
+          test -f "kernel/arch/arm64/configs/$DEFCONFIG"
 
       - name: Add KernelSU
         working-directory: kernel
+        shell: bash
         run: |
-          curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s "$KSU_TAG"
+          set -euo pipefail
+          curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/${KSU_TAG}/kernel/setup.sh" | bash -s "$KSU_TAG"
           grep -q "kernelsu" drivers/Makefile || { echo "KernelSU hook missing in drivers/Makefile"; exit 1; }
           grep -q "kernelsu" drivers/Kconfig  || { echo "KernelSU hook missing in drivers/Kconfig"; exit 1; }
 
       - name: Configure (defconfig + governors + KernelSU)
         working-directory: kernel
+        shell: bash
         run: |
-          make O=out ARCH=arm64 $DEFCONFIG CC=clang LLVM=1 \
-            CROSS_COMPILE=$TC/aarch64-linux-gnu- CLANG_TRIPLE=$TC/aarch64-linux-gnu-
+          set -euo pipefail
+          # LLVM=1 with LLVM_IAS=1 uses clang and the integrated assembler only.
+          # No CROSS_COMPILE, so make never falls back to the system /usr/bin/as.
+          MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1"
+
+          make $MAKE_ARGS $DEFCONFIG
 
           scripts/config --file out/.config \
             --enable CONFIG_KSU \
@@ -78,33 +95,39 @@ jobs:
             --enable CONFIG_CRYPTO_LZ4 \
             --enable CONFIG_CRYPTO_ZSTD
 
-          make O=out ARCH=arm64 olddefconfig CC=clang LLVM=1 \
-            CROSS_COMPILE=$TC/aarch64-linux-gnu- CLANG_TRIPLE=$TC/aarch64-linux-gnu-
+          make $MAKE_ARGS olddefconfig
 
-          for opt in KSU CPU_FREQ_GOV_USERSPACE CPU_FREQ_GOV_PERFORMANCE CPU_FREQ_GOV_SCHEDUTIL CPU_FREQ_GOV_ONDEMAND ZRAM; do
+          # Fail early if any requested option didn't stick
+          for opt in KSU CPU_FREQ CPU_FREQ_GOV_USERSPACE CPU_FREQ_GOV_PERFORMANCE CPU_FREQ_GOV_SCHEDUTIL CPU_FREQ_GOV_ONDEMAND ZRAM; do
             grep -q "^CONFIG_${opt}=y" out/.config || { echo "CONFIG_${opt} not enabled"; exit 1; }
           done
 
       - name: Build kernel
         working-directory: kernel
+        shell: bash
         run: |
-          make -j"$(nproc)" O=out ARCH=arm64 CC=clang LLVM=1 KCFLAGS=-w \
-            CONFIG_SECTION_MISMATCH_WARN_ONLY=y \
-            CROSS_COMPILE=$TC/aarch64-linux-gnu- CLANG_TRIPLE=$TC/aarch64-linux-gnu- \
+          set -euo pipefail
+          make -j"$(nproc)" O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 \
+            KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y \
             2>&1 | tee build.log
+          # With pipefail, a failed make stops the step here
+          test -f out/arch/arm64/boot/Image.gz-dtb -o -f out/arch/arm64/boot/Image.gz
           ls -l out/arch/arm64/boot/
 
       - name: Package AnyKernel3 zip
+        shell: bash
         run: |
+          set -euo pipefail
           git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git ak3
           rm -rf ak3/.git
-          if [ -f kernel/out/arch/arm64/boot/Image.gz-dtb ]; then
-            cp kernel/out/arch/arm64/boot/Image.gz-dtb ak3/
+          BOOT=kernel/out/arch/arm64/boot
+          if [ -f "$BOOT/Image.gz-dtb" ]; then
+            cp "$BOOT/Image.gz-dtb" ak3/
           else
-            cp kernel/out/arch/arm64/boot/Image.gz ak3/
-            echo "::warning::Image.gz-dtb not found. Check that the DTB is appended before flashing."
+            cp "$BOOT/Image.gz" ak3/
+            echo "::warning::Image.gz-dtb not found. Image.gz was packed alone; check that the DTB is included before flashing."
           fi
-          cd ak3 && zip -r9 ../A137F-KSU-Governors.zip ./* && cd ..
+          cd ak3 && zip -r9 "$GITHUB_WORKSPACE/A137F-KSU-Governors.zip" ./* && cd ..
 
       - name: Upload artifacts
         if: always()
@@ -114,3 +137,4 @@ jobs:
           path: |
             A137F-KSU-Governors.zip
             kernel/build.log
+          if-no-files-found: warn
