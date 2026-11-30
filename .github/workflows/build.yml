@@ -1,4 +1,4 @@
-name: Build A137F U12 Unlocked Kernel + KernelSU
+name: A137F KernelSU + CPU Governor Build
 
 on:
   workflow_dispatch:
@@ -6,126 +6,101 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      ARCH: arm64
+      DEFCONFIG: a13ve_defconfig
+      RELEASE_TAG: "1.0"
+      KSU_TAG: "v0.9.5"
 
     steps:
-      - name: Install Build Dependencies & Compilers
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex git gnupg gperf imagemagick liblz4-tool libncurses5-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python-is-python3 cpio clang lld llvm gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+          sudo apt-get install -y git make bc bison flex libssl-dev libelf-dev \
+            lz4 zip unzip python3 python-is-python3 wget
 
-      - name: Download & Extract Base + U12 Patch Source
+      - name: Download clang-r383902 (source readme toolchain)
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse -b android-12.0.0_r1 \
+            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 toolchain
+          git -C toolchain sparse-checkout set clang-r383902
+          echo "TC=$GITHUB_WORKSPACE/toolchain/clang-r383902/bin" >> "$GITHUB_ENV"
+
+      - name: Download kernel source
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p kernel && cd kernel
-          gh release download 1.0 -R mrfischer2/A137f-kernel-with-kernel-su -p "Kernel.tar.gz"
-          gh release download 1.0 -R mrfischer2/A137f-kernel-with-kernel-su -p "A137FXXSCEZB1_kernel.tar.gz"
-          tar -xzf Kernel.tar.gz
-          rm Kernel.tar.gz
-          tar -xzf A137FXXSCEZB1_kernel.tar.gz
-          rm A137FXXSCEZB1_kernel.tar.gz
+          gh release download "$RELEASE_TAG" -p "kernel.tar.gz" -R "${{ github.repository }}"
+          mkdir -p kernel
+          tar -xzf kernel.tar.gz -C kernel --strip-components=1 || tar -xzf kernel.tar.gz -C kernel
 
-      - name: Integrate KernelSU
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Add KernelSU
+        working-directory: kernel
         run: |
-          cd kernel
-          gh repo clone tiann/KernelSU KernelSU-repo -- --branch v0.9.5 --depth=1
-          ln -sf "$PWD/KernelSU-repo/kernel" drivers/kernelsu
-          echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
-          echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
+          curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s "$KSU_TAG"
+          grep -q "kernelsu" drivers/Makefile || { echo "KernelSU hook missing in drivers/Makefile"; exit 1; }
+          grep -q "kernelsu" drivers/Kconfig  || { echo "KernelSU hook missing in drivers/Kconfig"; exit 1; }
 
-      - name: Unlock Governors, ZRAM, I/O & Thermals in a13ve_defconfig
+      - name: Configure (defconfig + governors + KernelSU)
+        working-directory: kernel
         run: |
-          cd kernel
-          DEFCONFIG="arch/arm64/configs/a13ve_defconfig"
+          make O=out ARCH=arm64 $DEFCONFIG CC=clang LLVM=1 \
+            CROSS_COMPILE=$TC/aarch64-linux-gnu- CLANG_TRIPLE=$TC/aarch64-linux-gnu-
 
-          cat << 'EOF' >> "$DEFCONFIG"
-          # --- ENABLE KERNELSU ---
-          CONFIG_KSU=y
-          CONFIG_KPROBES=y
-          CONFIG_HAVE_KPROBES=y
-          CONFIG_KPROBE_EVENTS=y
+          scripts/config --file out/.config \
+            --enable CONFIG_KSU \
+            --enable CONFIG_KPROBES \
+            --enable CONFIG_CPU_FREQ \
+            --enable CONFIG_CPU_FREQ_STAT \
+            --enable CONFIG_CPU_FREQ_GOV_PERFORMANCE \
+            --enable CONFIG_CPU_FREQ_GOV_POWERSAVE \
+            --enable CONFIG_CPU_FREQ_GOV_USERSPACE \
+            --enable CONFIG_CPU_FREQ_GOV_ONDEMAND \
+            --enable CONFIG_CPU_FREQ_GOV_CONSERVATIVE \
+            --enable CONFIG_CPU_FREQ_GOV_SCHEDUTIL \
+            --enable CONFIG_ZRAM \
+            --enable CONFIG_ZSMALLOC \
+            --enable CONFIG_CRYPTO_LZ4 \
+            --enable CONFIG_CRYPTO_ZSTD
 
-          # --- UNLOCK CPU GOVERNORS ---
-          CONFIG_CPU_FREQ_GOV_PERFORMANCE=y
-          CONFIG_CPU_FREQ_GOV_POWERSAVE=y
-          CONFIG_CPU_FREQ_GOV_USERSPACE=y
-          CONFIG_CPU_FREQ_GOV_ONDEMAND=y
-          CONFIG_CPU_FREQ_GOV_CONSERVATIVE=y
-          CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y
+          make O=out ARCH=arm64 olddefconfig CC=clang LLVM=1 \
+            CROSS_COMPILE=$TC/aarch64-linux-gnu- CLANG_TRIPLE=$TC/aarch64-linux-gnu-
 
-          # --- UNLOCK ZRAM & COMPRESSION ---
-          CONFIG_ZSMALLOC=y
-          CONFIG_ZRAM=y
-          CONFIG_ZRAM_WRITEBACK=y
-          CONFIG_CRYPTO_LZ4=y
-          CONFIG_CRYPTO_LZ4HC=y
-          CONFIG_CRYPTO_ZSTD=y
-          CONFIG_CRYPTO_LZO=y
+          for opt in KSU CPU_FREQ_GOV_USERSPACE CPU_FREQ_GOV_PERFORMANCE CPU_FREQ_GOV_SCHEDUTIL CPU_FREQ_GOV_ONDEMAND ZRAM; do
+            grep -q "^CONFIG_${opt}=y" out/.config || { echo "CONFIG_${opt} not enabled"; exit 1; }
+          done
 
-          # --- UNLOCK I/O SCHEDULERS & TCP BBR ---
-          CONFIG_MQ_IOSCHED_DEADLINE=y
-          CONFIG_MQ_IOSCHED_KYBER=y
-          CONFIG_IOSCHED_BFQ=y
-          CONFIG_TCP_CONG_ADVANCED=y
-          CONFIG_TCP_CONG_BBR=y
-          CONFIG_TCP_CONG_WESTWOOD=y
-          CONFIG_DEFAULT_BBR=y
-          EOF
-
-          # Raise MediaTek Helio G80 thermal trip points (85C -> 105C)
-          find drivers/misc/mediatek/thermal -name "*.c" -exec sed -i 's/85000/105000/g' {} +
-          find drivers/misc/mediatek/thermal -name "*.c" -exec sed -i 's/90000/108000/g' {} +
-
-      - name: Compile Kernel
+      - name: Build kernel
+        working-directory: kernel
         run: |
-          # Create Samsung's hardcoded toolchain path symlink
-          mkdir -p toolchain/clang/host/linux-x86/clang-r383902/bin
-          ln -sf /usr/bin/clang toolchain/clang/host/linux-x86/clang-r383902/bin/clang
-          ln -sf /usr/bin/clang++ toolchain/clang/host/linux-x86/clang-r383902/bin/clang++
-          ln -sf /usr/bin/ld.lld toolchain/clang/host/linux-x86/clang-r383902/bin/ld.lld
-          ln -sf /usr/bin/llvm-ar toolchain/clang/host/linux-x86/clang-r383902/bin/llvm-ar
-          ln -sf /usr/bin/llvm-nm toolchain/clang/host/linux-x86/clang-r383902/bin/llvm-nm
-          ln -sf /usr/bin/llvm-objcopy toolchain/clang/host/linux-x86/clang-r383902/bin/llvm-objcopy
-          ln -sf /usr/bin/llvm-objdump toolchain/clang/host/linux-x86/clang-r383902/bin/llvm-objdump
-          ln -sf /usr/bin/llvm-strip toolchain/clang/host/linux-x86/clang-r383902/bin/llvm-strip
-
-          cd kernel
-          export ARCH=arm64
-          export SUBARCH=arm64
-          export ANDROID_MAJOR_VERSION=r
-          export KBUILD_BUILD_USER="Unlocked"
-          export KBUILD_BUILD_HOST="A137F-U12-KSU"
-
-          make -C $(pwd) O=$(pwd)/out ARCH=arm64 KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y a13ve_defconfig
-          make -j$(nproc --all) -C $(pwd) O=$(pwd)/out ARCH=arm64 \
-            KCFLAGS=-w \
+          make -j"$(nproc)" O=out ARCH=arm64 CC=clang LLVM=1 KCFLAGS=-w \
             CONFIG_SECTION_MISMATCH_WARN_ONLY=y \
-            CC=clang \
-            CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            CROSS_COMPILE=$TC/aarch64-linux-gnu- CLANG_TRIPLE=$TC/aarch64-linux-gnu- \
             2>&1 | tee build.log
+          ls -l out/arch/arm64/boot/
 
-      - name: Package AnyKernel3 Zip
-        if: success()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Package AnyKernel3 zip
         run: |
-          gh repo clone osm0sis/AnyKernel3 AnyKernel3
-          sed -i 's/do.devicecheck=1/do.devicecheck=0/g' AnyKernel3/anykernel.sh
-          sed -i 's/block=\/dev\/block\/platform\/omap\/omap_hsmmc.0\/by-name\/boot;/block=auto;/g' AnyKernel3/anykernel.sh
-          sed -i 's/is_slot_device=0;/is_slot_device=auto;/g' AnyKernel3/anykernel.sh
-          cp kernel/out/arch/arm64/boot/Image.gz AnyKernel3/
-          cd AnyKernel3
-          zip -r9 ../A137F-U12-Unlocked-KSU.zip * -x .git README.md *placeholder
+          git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git ak3
+          rm -rf ak3/.git
+          if [ -f kernel/out/arch/arm64/boot/Image.gz-dtb ]; then
+            cp kernel/out/arch/arm64/boot/Image.gz-dtb ak3/
+          else
+            cp kernel/out/arch/arm64/boot/Image.gz ak3/
+            echo "::warning::Image.gz-dtb not found. Check that the DTB is appended before flashing."
+          fi
+          cd ak3 && zip -r9 ../A137F-KSU-Governors.zip ./* && cd ..
 
-      - name: Upload Build Artifacts & Log
+      - name: Upload artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: A137F-Kernel-Output
+          name: A137F-KSU-Governors
           path: |
-            A137F-U12-Unlocked-KSU.zip
+            A137F-KSU-Governors.zip
             kernel/build.log
