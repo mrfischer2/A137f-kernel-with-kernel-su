@@ -11,7 +11,7 @@ jobs:
       - name: Install Build Dependencies & Compilers
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev lib32z1-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python-is-python3 cpio clang lld llvm gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+          sudo apt-get install -y bc bison build-essential ccache curl flex git gnupg gperf imagemagick liblz4-tool libncurses5-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python-is-python3 cpio clang lld llvm gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
       - name: Download & Extract Base + U12 Patch Source
         env:
@@ -26,9 +26,14 @@ jobs:
           rm A137FXXSCEZB1_kernel.tar.gz
 
       - name: Integrate KernelSU
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cd kernel
-          curl -LSs "https://githubusercontent.com" | bash -s v0.9.5
+          gh repo clone tiann/KernelSU KernelSU-repo -- --branch v0.9.5 --depth=1
+          ln -sf "$PWD/KernelSU-repo/kernel" drivers/kernelsu
+          echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+          echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
 
       - name: Unlock Governors, ZRAM, I/O & Thermals in a13ve_defconfig
         run: |
@@ -94,6 +99,8 @@ jobs:
 
       - name: Package AnyKernel3 Zip
         if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh repo clone osm0sis/AnyKernel3 AnyKernel3
           sed -i 's/do.devicecheck=1/do.devicecheck=0/g' AnyKernel3/anykernel.sh
