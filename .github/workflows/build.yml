@@ -80,6 +80,17 @@ jobs:
 
       - name: Compile Kernel
         run: |
+          # Create Samsung's hardcoded toolchain path symlink
+          mkdir -p toolchain/clang/host/linux-x86/clang-r383902/bin
+          ln -sf /usr/bin/clang toolchain/clang/host/linux-x86/clang-r383902/bin/clang
+          ln -sf /usr/bin/clang++ toolchain/clang/host/linux-x86/clang-r383902/bin/clang++
+          ln -sf /usr/bin/ld.lld toolchain/clang/host/linux-x86/clang-r383902/bin/ld.lld
+          ln -sf /usr/bin/llvm-ar toolchain/clang/host/linux-x86/clang-r383902/bin/llvm-ar
+          ln -sf /usr/bin/llvm-nm toolchain/clang/host/linux-x86/clang-r383902/bin/llvm-nm
+          ln -sf /usr/bin/llvm-objcopy toolchain/clang/host/linux-x86/clang-r383902/bin/llvm-objcopy
+          ln -sf /usr/bin/llvm-objdump toolchain/clang/host/linux-x86/clang-r383902/bin/llvm-objdump
+          ln -sf /usr/bin/llvm-strip toolchain/clang/host/linux-x86/clang-r383902/bin/llvm-strip
+
           cd kernel
           export ARCH=arm64
           export SUBARCH=arm64
